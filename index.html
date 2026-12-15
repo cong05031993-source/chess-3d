@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cờ vua 3D</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnamese+Pro:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=3">
+
+  <!-- Three.js nạp qua ES Module / CDN (phiên bản cố định) -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script>
+    // Hiện lỗi khởi động ngay trên màn hình (không cần mở Console)
+    function showFatal(msg) {
+      document.addEventListener('DOMContentLoaded', function () {});
+      var box = document.getElementById('fatal');
+      if (!box) return;
+      document.getElementById('fatalText').textContent = msg;
+      box.hidden = false;
+    }
+    window.addEventListener('error', function (e) {
+      showFatal('Lỗi: ' + (e.message || 'không rõ') + (e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + ')' : ''));
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      showFatal('Lỗi: ' + (e.reason && e.reason.message ? e.reason.message : e.reason));
+    });
+    window.addEventListener('load', function () {
+      setTimeout(function () {
+        var l = document.getElementById('loading');
+        if (l && !l.classList.contains('done') && !location.protocol.startsWith('file')) {
+          showFatal('Game chưa khởi động được. Hãy nhấn Ctrl+F5 để tải lại bỏ qua bộ nhớ đệm; nếu vẫn lỗi, nhấn F12, mở tab Console và gửi dòng chữ đỏ.');
+        }
+      }, 10000);
+    });
+    if (location.protocol === 'file:') {
+      document.addEventListener('DOMContentLoaded', function () {
+        document.getElementById('fileWarn').hidden = false;
+      });
+    }
+  </script>
+</head>
+<body>
+  <div id="stage" aria-label="Bàn cờ vua 3D"></div>
+
+  <aside id="panel">
+    <header class="panel-head">
+      <h1>Cờ vua 3D</h1>
+      <div class="turn">
+        <span id="turnSwatch" class="swatch w" aria-hidden="true"></span>
+        <span id="turnText">Đến lượt Hồng</span>
+      </div>
+    </header>
+
+    <p id="status" role="status" aria-live="polite">Chọn một quân để bắt đầu.</p>
+
+    <ol id="moves" aria-label="Lịch sử nước đi"></ol>
+
+    <div class="details-stack">
+      <details id="custom" class="custom" open>
+        <summary>Màu sắc và bàn cờ</summary>
+        <div class="custom-body">
+          <div class="row">
+            <span class="lbl">Quân phe đi trước (gần bạn)</span>
+            <div id="colorW" class="chips" role="radiogroup" aria-label="Màu quân phe đi trước"></div>
+          </div>
+          <div class="row">
+            <span class="lbl">Quân phe đi sau</span>
+            <div id="colorB" class="chips" role="radiogroup" aria-label="Màu quân phe đi sau"></div>
+          </div>
+          <div class="row">
+            <span class="lbl">Bàn cờ</span>
+            <div id="boardThemes" class="chips" role="radiogroup" aria-label="Kiểu bàn cờ"></div>
+          </div>
+        </div>
+      </details>
+
+      <details id="viewbox" class="custom" open>
+        <summary>Góc nhìn và ánh sáng</summary>
+        <div class="custom-body">
+          <div class="row">
+            <span class="lbl">Chế độ xem nhanh</span>
+            <div class="view-btns">
+              <button id="viewTop" type="button" title="Nhìn từ trên xuống">Từ trên</button>
+              <button id="viewReset" type="button" title="Về góc mặc định 60° (phím R)">Mặc định</button>
+              <button id="viewSide" type="button" title="Nhìn ngang tầm mắt">Ngang</button>
+            </div>
+          </div>
+          <div class="slider">
+            <label for="viewYaw">Xoay ngang</label><output id="viewYawVal">0°</output>
+            <input id="viewYaw" type="range" min="-180" max="180" step="1" value="0">
+          </div>
+          <div class="slider">
+            <label for="viewTilt">Nghiêng (độ cao camera)</label><output id="viewTiltVal">60°</output>
+            <input id="viewTilt" type="range" min="5" max="88" step="1" value="60">
+          </div>
+          <div class="slider">
+            <label for="viewZoom">Phóng to</label><output id="viewZoomVal">0%</output>
+            <input id="viewZoom" type="range" min="8" max="40" step="1" value="25">
+          </div>
+          <div class="view-btns">
+            <button id="rotLeft" type="button" aria-label="Xoay trái 45 độ" title="Xoay trái (phím ←)">⟲ Trái</button>
+            <button id="rotRight" type="button" aria-label="Xoay phải 45 độ" title="Xoay phải (phím →)">Phải ⟳</button>
+          </div>
+          <div class="slider">
+            <label for="exposure">Độ sáng (giảm nếu thấy chói)</label><output id="exposureVal">0.95</output>
+            <input id="exposure" type="range" min="0.5" max="1.4" step="0.05" value="0.95">
+          </div>
+          <div class="slider">
+            <label for="gloss">Độ bóng của quân</label><output id="glossVal">100%</output>
+            <input id="gloss" type="range" min="0" max="1.5" step="0.05" value="1">
+          </div>
+          <label class="check"><input type="checkbox" id="lockView"> Khóa góc nhìn (không xoay nhầm khi click)</label>
+          <label class="check"><input type="checkbox" id="autoTurn"> Tự xoay theo lượt đi</label>
+          <p class="hint">Chuột trái: xoay · chuột phải: dịch bàn cờ · cuộn: phóng to. Phím ← → xoay, ↑ ↓ nghiêng, + − phóng to, R về mặc định.</p>
+        </div>
+      </details>
+    </div>
+
+    <div class="actions">
+      <button id="undoBtn" type="button">Hoàn tác</button>
+      <button id="flipBtn" type="button">Đổi góc nhìn</button>
+      <button id="resetBtn" type="button" class="primary">Chơi lại</button>
+    </div>
+  </aside>
+
+  <div id="loading" class="loading">
+    <div class="ring" aria-hidden="true"></div>
+    <p id="loadingText">Đang tải quân cờ…</p>
+  </div>
+
+  <div id="notice" class="notice" hidden>
+    <p id="noticeText"></p>
+    <button id="noticeClose" type="button" aria-label="Đóng thông báo">Đóng</button>
+  </div>
+
+  <div id="fatal" class="notice warn" hidden>
+    <p id="fatalText"></p>
+  </div>
+
+  <div id="fileWarn" class="notice warn" hidden>
+    <p>Trình duyệt chặn ES Module khi mở trực tiếp bằng <code>file://</code>.
+      Hãy chạy máy chủ cục bộ trong thư mục <code>chess-3d</code>, ví dụ
+      <code>python -m http.server 8000</code>, rồi mở <code>http://localhost:8000</code>.</p>
+  </div>
+
+  <div id="promo" class="modal" hidden>
+    <div class="card" role="dialog" aria-modal="true" aria-labelledby="promoTitle">
+      <h2 id="promoTitle">Phong cấp tốt thành</h2>
+      <div id="promoOptions" class="promo-options"></div>
+      <button id="promoCancel" type="button" class="link">Hủy nước đi</button>
+    </div>
+  </div>
+
+  <div id="result" class="modal" hidden>
+    <div class="card" role="dialog" aria-modal="true" aria-labelledby="resultTitle">
+      <h2 id="resultTitle"></h2>
+      <p id="resultText"></p>
+      <div class="actions">
+        <button id="resultClose" type="button">Xem lại bàn cờ</button>
+        <button id="resultAgain" type="button" class="primary">Ván mới</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="game3d.js?v=3"></script>
+</body>
+</html>
