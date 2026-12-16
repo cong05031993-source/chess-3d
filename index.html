@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnamese+Pro:wght@400;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=5">
 
   <!-- Three.js nạp qua ES Module / CDN (phiên bản cố định) -->
   <script type="importmap">
@@ -53,13 +53,21 @@
 
   <aside id="panel">
     <header class="panel-head">
-      <h1>Cờ vua 3D</h1>
+      <div class="head-row">
+        <h1>Cờ vua 3D</h1>
+        <div class="head-btns">
+          <button id="menuBtn" class="mini" type="button" title="Về menu chọn chế độ">Menu</button>
+          <button id="settingsBtn" class="mini" type="button" aria-label="Cài đặt" title="Cài đặt âm thanh và gợi ý">⚙</button>
+        </div>
+      </div>
+      <p id="modeBadge" class="badge">Chơi 2 người</p>
       <div class="turn">
         <span id="turnSwatch" class="swatch w" aria-hidden="true"></span>
         <span id="turnText">Đến lượt Hồng</span>
       </div>
     </header>
 
+    <div id="gameUI" class="ui-contents">
     <p id="status" role="status" aria-live="polite">Chọn một quân để bắt đầu.</p>
 
     <ol id="moves" aria-label="Lịch sử nước đi"></ol>
@@ -127,9 +135,45 @@
 
     <div class="actions">
       <button id="undoBtn" type="button">Hoàn tác</button>
+      <button id="hintBtn" type="button" title="Máy chỉ nước đi tốt cho bạn">Gợi ý</button>
       <button id="flipBtn" type="button">Đổi góc nhìn</button>
       <button id="resetBtn" type="button" class="primary">Chơi lại</button>
     </div>
+    </div>
+
+    <section id="lessonPanel" class="lesson" hidden>
+      <div class="lesson-top">
+        <h2 id="lessonTitle"></h2>
+        <span id="lessonStepNo" class="pill">1/1</span>
+      </div>
+      <div class="lesson-bar" aria-hidden="true"><i id="lessonBar"></i></div>
+
+      <div id="lessonBody" class="lesson-body">
+        <div id="lessonText" class="lesson-text"></div>
+        <div id="lessonQuiz" class="quiz"></div>
+        <p id="lessonFeedback" class="feedback" role="status" aria-live="polite"></p>
+        <div class="lesson-actions">
+          <button id="lessonPrev" type="button">◀ Trước</button>
+          <button id="lessonHint" type="button">Gợi ý</button>
+          <button id="lessonRetry" type="button" title="Làm lại bước này từ đầu">Làm lại</button>
+          <button id="lessonNext" type="button" class="primary">Tiếp ▶</button>
+        </div>
+        <div class="lesson-foot">
+          <button id="lessonSkip" class="link" type="button">Bỏ qua bước này</button>
+          <button id="lessonList" class="link" type="button">Danh sách bài</button>
+        </div>
+      </div>
+
+      <div id="lessonDone" class="lesson-done" hidden>
+        <h3 id="lessonDoneTitle"></h3>
+        <p id="lessonDoneText"></p>
+        <div class="lesson-actions">
+          <button id="lessonDoneNext" type="button" class="primary">Bài tiếp theo ▶</button>
+          <button id="lessonDoneList" type="button">Danh sách bài</button>
+          <button id="lessonDoneAi" type="button">Chơi với máy</button>
+        </div>
+      </div>
+    </section>
   </aside>
 
   <div id="loading" class="loading">
@@ -152,6 +196,78 @@
       <code>python -m http.server 8000</code>, rồi mở <code>http://localhost:8000</code>.</p>
   </div>
 
+  <div id="menu" class="modal menu" hidden>
+    <div class="menu-card" role="dialog" aria-modal="true" aria-labelledby="menuTitle">
+      <div id="menuMain">
+        <h2 id="menuTitle">Cờ vua 3D</h2>
+        <p class="sub">Chọn cách bạn muốn chơi</p>
+        <div class="mode-grid">
+          <button id="menuLearn" class="mode" type="button">
+            <span class="ico" aria-hidden="true">♘</span><b>Học cờ</b><small>Từ con số không · 19 bài</small>
+          </button>
+          <button id="menuPvp" class="mode" type="button">
+            <span class="ico" aria-hidden="true">♞ ♘</span><b>Chơi 2 người</b><small>Hai người chơi chung một máy</small>
+          </button>
+          <button id="menuAi" class="mode" type="button">
+            <span class="ico" aria-hidden="true">♚</span><b>Chơi với máy</b><small>5 cấp độ, từ mới tập đến mạnh</small>
+          </button>
+        </div>
+        <div class="menu-foot">
+          <button id="menuResume" class="link" type="button" hidden>Tiếp tục ván đang chơi</button>
+          <button id="menuSettings" class="link" type="button">⚙ Cài đặt âm thanh</button>
+        </div>
+      </div>
+
+      <div id="menuAiCfg" hidden>
+        <h2>Chơi với máy</h2>
+        <p class="lbl">Bạn cầm quân</p>
+        <div id="aiSides" class="seg" role="radiogroup" aria-label="Chọn phe"></div>
+        <p class="lbl">Chọn cấp độ</p>
+        <div id="aiLevels" class="levels" role="radiogroup" aria-label="Chọn cấp độ"></div>
+        <div class="actions">
+          <button id="aiBack" type="button">Quay lại</button>
+          <button id="aiStart" class="primary" type="button">Bắt đầu</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="lessons" class="modal menu" hidden>
+    <div class="menu-card left" role="dialog" aria-modal="true" aria-labelledby="lessonsTitle">
+      <h2 id="lessonsTitle">Học cờ</h2>
+      <p class="sub">Học theo thứ tự hoặc chọn bài bất kỳ. <span id="lessonsProgress"></span></p>
+      <div id="lessonsBody" class="lesson-list"></div>
+      <div class="actions">
+        <button id="lessonsBack" type="button">Về menu</button>
+        <button id="lessonsContinue" class="primary" type="button">Học tiếp</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="settings" class="modal" hidden>
+    <div class="card left" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <h2 id="settingsTitle">Cài đặt</h2>
+      <div class="set-group">
+        <h3>Âm thanh</h3>
+        <label class="check"><input type="checkbox" id="setMusicOn"> Nhạc nền</label>
+        <div class="slider">
+          <label for="setMusicVol">Âm lượng nhạc</label><output id="setMusicVolVal">35%</output>
+          <input id="setMusicVol" type="range" min="0" max="1" step="0.05" value="0.35">
+        </div>
+        <label class="check"><input type="checkbox" id="setSfxOn"> Hiệu ứng âm thanh (đi quân, ăn quân, chiếu…)</label>
+        <div class="slider">
+          <label for="setSfxVol">Âm lượng hiệu ứng</label><output id="setSfxVolVal">70%</output>
+          <input id="setSfxVol" type="range" min="0" max="1" step="0.05" value="0.7">
+        </div>
+      </div>
+      <div class="set-group">
+        <h3>Hỗ trợ</h3>
+        <label class="check"><input type="checkbox" id="setHints"> Hiện chấm gợi ý các ô có thể đi</label>
+      </div>
+      <div class="actions"><button id="settingsClose" class="primary" type="button">Xong</button></div>
+    </div>
+  </div>
+
   <div id="promo" class="modal" hidden>
     <div class="card" role="dialog" aria-modal="true" aria-labelledby="promoTitle">
       <h2 id="promoTitle">Phong cấp tốt thành</h2>
@@ -166,11 +282,12 @@
       <p id="resultText"></p>
       <div class="actions">
         <button id="resultClose" type="button">Xem lại bàn cờ</button>
+        <button id="resultMenu" type="button">Về menu</button>
         <button id="resultAgain" type="button" class="primary">Ván mới</button>
       </div>
     </div>
   </div>
 
-  <script type="module" src="game3d.js?v=3"></script>
+  <script type="module" src="game3d.js?v=5"></script>
 </body>
 </html>

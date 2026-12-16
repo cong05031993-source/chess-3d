@@ -388,6 +388,42 @@ export class Chess {
     return { ...m, san };
   }
 
+  /** Đặt một quân lên ô (dùng cho bài học xếp quân). */
+  put(sq, piece) {
+    const board = this.state.board.slice();
+    board[sq] = piece;
+    this.state = { ...this.state, board };
+  }
+
+  /** Đổi bên đang đến lượt (dùng cho bài học để người học đi liên tiếp). */
+  setTurn(color) {
+    this.state = { ...this.state, turn: color };
+  }
+
+  /** Chuỗi FEN của thế cờ hiện tại (dùng để gửi cho bộ óc của máy). */
+  fen() {
+    const s = this.state;
+    const rows = [];
+    for (let r = 7; r >= 0; r--) {
+      let row = '';
+      let empty = 0;
+      for (let f = 0; f < 8; f++) {
+        const p = s.board[toIndex(f, r)];
+        if (!p) { empty++; continue; }
+        if (empty) { row += empty; empty = 0; }
+        row += p.color === WHITE ? p.type.toUpperCase() : p.type;
+      }
+      if (empty) row += empty;
+      rows.push(row);
+    }
+    const c = s.castling;
+    const cast = (c.wK ? 'K' : '') + (c.wQ ? 'Q' : '') + (c.bK ? 'k' : '') + (c.bQ ? 'q' : '') || '-';
+    return `${rows.join('/')} ${s.turn} ${cast} ${s.ep === null ? '-' : squareName(s.ep)} ${s.halfmove} ${s.fullmove}`;
+  }
+
+  /** Các khóa thế cờ đã xuất hiện (để máy tránh lặp thế). */
+  positionKeys() { return this.keys.slice(); }
+
   /** Hoàn tác một nước. Trả về nước vừa hoàn tác hoặc null. */
   undo() {
     const entry = this.stack.pop();

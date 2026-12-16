@@ -1,13 +1,15 @@
 // game3d.js
 // Hiển thị bàn cờ 3D bằng Three.js, tải model .glb, chuẩn hóa kích thước bằng Box3,
 // tô màu 2 phe từ cùng bộ model, xử lý click / gợi ý nước đi / animation / góc nhìn.
-// 6 mẫu bàn cờ nằm trong boardThemes.js.
+// 6 mẫu bàn cờ nằm trong boardThemes.js; bộ óc của máy trong aiEngine.js (chạy qua aiWorker.js); âm thanh trong audio.js.
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { Chess, WHITE, BLACK, fileOf, rankOf, toIndex } from './chessEngine.js?v=3';
-import { BOARD_THEMES, createBoard } from './boardThemes.js?v=3';
+import { Chess, WHITE, BLACK, fileOf, rankOf, toIndex, squareName } from './chessEngine.js?v=5';
+import { BOARD_THEMES, createBoard } from './boardThemes.js?v=4';
+import { AudioManager } from './audio.js?v=4';
+import { Learner } from './learn.js?v=5';
 
 /* ================================================================== */
 /* Cấu hình                                                            */
@@ -60,9 +62,19 @@ const DEFAULT_TARGET = new THREE.Vector3(0, 0.35, 0);
 const PROMO_LABELS = { q: 'Hậu', r: 'Xe', b: 'Tượng', n: 'Mã' };
 const PROMO_GLYPHS = { q: '♛', r: '♜', b: '♝', n: '♞' };
 
+// Các cấp độ khi chơi với máy (độ mạnh là ước lượng, không phải điểm Elo đo thực tế)
+const AI_LEVELS = [
+  { id: 1, name: 'Mới tập', desc: 'Đi gần như ngẫu nhiên, hay bỏ quân. Hợp khi bạn vừa biết luật.' },
+  { id: 2, name: 'Dễ', desc: 'Nhìn trước 1 nước, thỉnh thoảng đi sai.' },
+  { id: 3, name: 'Trung bình', desc: 'Nhìn trước 2 nước, biết bảo vệ quân.' },
+  { id: 4, name: 'Khá', desc: 'Nhìn trước 4 nước, trao đổi quân hợp lý.' },
+  { id: 5, name: 'Mạnh', desc: 'Nhìn sâu hơn, nghĩ khoảng 2–3 giây mỗi nước. Khá khó với người chơi giải trí.' },
+];
+
 const PREF_KEY = 'chess3d.prefs.v2';
 function loadPrefs() {
-  const defaults = { colorW: 'pink', colorB: 'navy', board: BOARD_THEMES[0].id, lockView: false, autoTurn: false, exposure: 0.95, gloss: 1 };
+  const defaults = { colorW: 'pink', colorB: 'navy', board: BOARD_THEMES[0].id, lockView: false, autoTurn: false, exposure: 0.95, gloss: 1,
+    aiLevel: 3, aiSide: 'w', learnDone: {}, learnLast: null, musicOn: true, musicVol: 0.35, sfxOn: true, sfxVol: 0.7, showHints: true };
   try {
     return { ...defaults, ...JSON.parse(localStorage.getItem(PREF_KEY) || '{}') };
   } catch {
@@ -417,6 +429,16 @@ class Game3D {
     this.ndc = new THREE.Vector2();
     this.clock = new THREE.Clock();
     this.down = null;
+    this.mode = 'pvp'; // 'pvp' (2 người) hoặc 'ai' (chơi với máy)
+    this.humanColor = WHITE;
+    this.aiThinking = false;
+    this.aiToken = 0;
+    this.hint = null;
+    this.hintBusy = false;
+    this.lessonMarks = [];
+    this.menuOpen = false;
+    this.menuSel = { level: this.prefs.aiLevel, side: this.prefs.aiSide };
+    this.audio = new AudioManager(this.prefs);
 
     this.initRenderer();
     this.initLights();
@@ -424,6 +446,10 @@ class Game3D {
     this.initMarkers();
     this.initInput();
     this.initUI();
+    this.learner = new Learner(this);
+    this.initAI();
+    this.initMenu();
+    this.initSettings();
   }
 
   /* ---------------- Renderer, camera, ánh sáng ---------------- */
@@ -649,6 +675,10 @@ class Game3D {
       move: mat(0x22b59a, 0.9),
       capture: mat(0xff5470, 0.9),
       check: mat(0xff3347, 0.6),
+      hint: mat(0x4cc9ff, 0.6),
+      zone: mat(0x5aa9ff, 0.34),
+      good: mat(0x3ddc84, 0.5),
+      warn: mat(0xff5470, 0.42),
     };
     this.markers = new THREE.Group();
     this.scene.add(this.markers);
@@ -665,6 +695,10 @@ class Game3D {
 
   refreshMarkers() {
     this.markers.clear();
+    for (const m of this.lessonMarks) {
+      const mat = m.kind === 'zone' ? this.mk.zone : m.kind === 'good' ? this.mk.good : m.kind === 'bad' ? this.mk.warn : this.mk.sel;
+      this.addMarker(this.mk.plane, mat, m.sq, 0.003);
+    }
     const last = this.chess.lastMove;
     if (last) {
       this.addMarker(this.mk.plane, this.mk.last, last.from, 0.004);
@@ -673,10 +707,15 @@ class Game3D {
     if (this.gameStatus && this.gameStatus.check) {
       this.addMarker(this.mk.glow, this.mk.check, this.chess.kingSquare(this.chess.turn), 0.005);
     }
+    if (this.hint) {
+      this.addMarker(this.mk.plane, this.mk.hint, this.hint.from, 0.007);
+      this.addMarker(this.mk.plane, this.mk.hint, this.hint.to, 0.007);
+      this.addMarker(this.mk.ring, this.mk.hint, this.hint.to, 0.009);
+    }
     if (this.selected !== null) {
       this.addMarker(this.mk.plane, this.mk.sel, this.selected, 0.006);
       const seen = new Set();
-      for (const m of this.targets) {
+      for (const m of this.prefs.showHints || this.mode === 'learn' ? this.targets : []) {
         if (seen.has(m.to)) continue;
         seen.add(m.to);
         if (m.captured) this.addMarker(this.mk.ring, this.mk.capture, m.to, 0.008);
@@ -760,7 +799,7 @@ class Game3D {
       if (e.buttons) return;
       const sq = this.pick(e);
       let cursor = 'default';
-      if (sq !== null && !this.busy && !this.gameOver && !this.promoPending) {
+      if (sq !== null && this.canHumanAct()) {
         const p = this.chess.board[sq];
         if ((p && p.color === this.chess.turn) || (this.selected !== null && this.targets.some((m) => m.to === sq))) {
           cursor = 'pointer';
@@ -770,7 +809,8 @@ class Game3D {
     });
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        if (this.promoPending) this.closePromotion();
+        if (!$('settings').hidden) $('settings').hidden = true;
+        else if (this.promoPending) this.closePromotion();
         else this.deselect();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -809,12 +849,13 @@ class Game3D {
   }
 
   onSquareClick(sq) {
-    if (this.busy || this.gameOver || this.promoPending) return;
+    if (!this.canHumanAct()) return;
+    if (this.mode === 'learn' && this.learner.onSquare(sq)) return;
     if (this.selected !== null) {
       const candidates = this.targets.filter((m) => m.to === sq);
       if (candidates.length) {
         if (candidates[0].promotion) this.askPromotion(this.selected, sq);
-        else this.play(this.selected, sq);
+        else this.userMove(this.selected, sq);
         return;
       }
     }
@@ -824,6 +865,8 @@ class Game3D {
   }
 
   select(sq) {
+    this.audio.play('select');
+    this.hint = null;
     this.selected = sq;
     this.targets = this.chess.legalMoves(sq);
     this.selectedObj = this.pieceAt[sq];
@@ -842,6 +885,7 @@ class Game3D {
   async play(from, to, promotion = 'q') {
     const mv = this.chess.move(from, to, promotion);
     if (!mv) return;
+    this.hint = null;
     this.gameStatus = null;
     this.deselect(false);
     this.refreshMarkers();
@@ -850,7 +894,9 @@ class Game3D {
     await this.animateMove(mv);
     this.busy = false;
     this.refreshAll();
+    if (this.mode === 'learn') return;
     if (this.gameStatus.over) setTimeout(() => this.showResult(), 700);
+    else if (this.gameStatus.check) setTimeout(() => this.audio.play('check'), 150);
   }
 
   moveObject(obj, toSq, lift, duration) {
@@ -897,6 +943,7 @@ class Game3D {
     }
     this.pieceAt[mv.to] = piece;
     await Promise.all(jobs);
+    this.audio.play(mv.castle ? 'castle' : mv.captured ? 'capture' : 'move');
 
     if (captured) {
       const y0 = captured.position.y;
@@ -914,6 +961,7 @@ class Game3D {
       promoted.scale.setScalar(0.01);
       await tween(380, (e) => promoted.scale.setScalar(Math.max(0.01, e)), easeOutBack);
       promoted.scale.setScalar(1);
+      this.audio.play('promote');
     }
   }
 
@@ -933,7 +981,7 @@ class Game3D {
       btn.addEventListener('click', () => {
         const { from: f, to: to2 } = this.promoPending;
         this.closePromotion();
-        this.play(f, to2, t);
+        this.userMove(f, to2, t);
       });
       box.appendChild(btn);
     }
@@ -951,9 +999,12 @@ class Game3D {
   initUI() {
     $('undoBtn').addEventListener('click', () => this.undo());
     $('resetBtn').addEventListener('click', () => this.reset());
+    $('hintBtn').addEventListener('click', () => this.showHint());
+    $('menuBtn').addEventListener('click', () => this.openMenu());
     $('flipBtn').addEventListener('click', () => this.flipView());
     $('promoCancel').addEventListener('click', () => this.closePromotion());
     $('resultAgain').addEventListener('click', () => this.reset());
+    $('resultMenu').addEventListener('click', () => { $('result').hidden = true; this.openMenu(); });
     $('resultClose').addEventListener('click', () => { $('result').hidden = true; });
     $('noticeClose').addEventListener('click', () => { $('notice').hidden = true; });
     this.initCustomUI();
@@ -962,10 +1013,17 @@ class Game3D {
   syncButtons() {
     $('undoBtn').disabled = this.busy || this.chess.history.length === 0;
     $('resetBtn').disabled = this.busy;
+    $('hintBtn').disabled = !this.canHumanAct() || this.hintBusy;
   }
 
   undo() {
-    if (this.busy || this.promoPending || !this.chess.undo()) return;
+    if (this.busy || this.promoPending || this.chess.history.length === 0) return;
+    this.cancelAI();
+    this.hint = null;
+    if (this.mode === 'ai') {
+      // lùi cả nước của máy để quay về đúng lượt của bạn
+      do { this.chess.undo(); } while (this.chess.turn !== this.humanColor && this.chess.history.length);
+    } else this.chess.undo();
     $('result').hidden = true;
     this.deselect(false);
     this.buildPieces();
@@ -974,6 +1032,8 @@ class Game3D {
 
   reset() {
     if (this.busy) return;
+    this.cancelAI();
+    this.hint = null;
     this.chess.reset();
     this.closePromotion();
     $('result').hidden = true;
@@ -1097,7 +1157,7 @@ class Game3D {
   resetView() {
     if (this.prefs.lockView) return;
     this.animateCamera({
-      theta: this.prefs.autoTurn ? this.turnTheta() : 0,
+      theta: this.homeTheta(),
       phi: THREE.MathUtils.degToRad(90 - CAMERA_ELEVATION_DEG),
       radius: CAMERA_BASE_DISTANCE * this.lastFit,
       focus: true,
@@ -1176,13 +1236,22 @@ class Game3D {
   }
 
   refreshAll() {
+    if (this.mode === 'learn') {
+      // Bài học tự quản lý kết quả; chỉ cần vẽ lại dấu ô (kể cả ô Vua bị chiếu)
+      this.gameStatus = { over: false, check: this.chess.inCheck() };
+      this.gameOver = false;
+      this.refreshMarkers();
+      this.syncButtons();
+      return;
+    }
     this.gameStatus = this.chess.status();
     this.gameOver = this.gameStatus.over;
     this.renderMoves();
     this.renderTurn();
     this.refreshMarkers();
     this.syncButtons();
-    if (this.prefs.autoTurn && !this.gameOver) this.animateCamera({ theta: this.turnTheta() }, 800);
+    if (this.mode === 'pvp' && this.prefs.autoTurn && !this.gameOver) this.animateCamera({ theta: this.turnTheta() }, 800);
+    this.maybeAIMove();
   }
 
   renderMoves() {
@@ -1202,10 +1271,14 @@ class Game3D {
     const turn = this.chess.turn;
     const name = TEAMS[turn].name;
     $('turnSwatch').className = `swatch ${turn}`;
-    $('turnText').textContent = s.over ? 'Ván cờ kết thúc' : `Đến lượt ${name}`;
+    const ai = this.mode === 'ai';
+    const role = ai ? (turn === this.humanColor ? ' (bạn)' : ' (máy)') : '';
+    $('turnText').textContent = s.over ? 'Ván cờ kết thúc' : this.aiThinking ? `Máy (${name}) đang suy nghĩ…` : `Đến lượt ${name}${role}`;
+    const who = (c) => (ai ? (c === this.humanColor ? 'Bạn' : 'Máy') : TEAMS[c].name);
     const el = $('status');
     el.classList.toggle('alert', s.check);
-    if (s.result === 'checkmate') el.textContent = `Chiếu hết! ${TEAMS[s.winner].name} thắng.`;
+    if (this.aiThinking && !s.over) el.textContent = 'Máy đang suy nghĩ… bạn chờ một chút nhé.';
+    else if (s.result === 'checkmate') el.textContent = `Chiếu hết! ${who(s.winner)} thắng.`;
     else if (s.result === 'stalemate') el.textContent = 'Hòa: bên đi không còn nước hợp lệ và không bị chiếu (bí).';
     else if (s.result === 'draw') {
       el.textContent = {
@@ -1213,17 +1286,348 @@ class Game3D {
         fifty: 'Hòa theo luật 50 nước.',
         threefold: 'Hòa do lặp lại thế cờ 3 lần.',
       }[s.reason];
-    } else if (s.check) el.textContent = `Chiếu! ${name} phải thoát chiếu.`;
+    } else if (s.check) {
+      el.textContent = ai
+        ? (turn === this.humanColor ? 'Chiếu! Bạn phải thoát chiếu.' : 'Chiếu! Quân của máy đang bị chiếu.')
+        : `Chiếu! ${name} phải thoát chiếu.`;
+    }
     else el.textContent = this.chess.history.length ? 'Chọn một quân để đi tiếp.' : 'Chọn một quân để bắt đầu.';
   }
 
   showResult() {
     const s = this.gameStatus;
     if (!s || !s.over) return;
-    $('resultTitle').textContent = s.result === 'checkmate' ? 'Chiếu hết!' : 'Hòa cờ';
+    const ai = this.mode === 'ai';
+    const humanWon = ai && s.winner === this.humanColor;
+    $('resultTitle').textContent = s.result === 'checkmate'
+      ? (ai ? (humanWon ? 'Bạn đã thắng!' : 'Máy đã thắng') : 'Chiếu hết!')
+      : 'Hòa cờ';
+    this.audio.play(s.result === 'checkmate' ? (ai && !humanWon ? 'lose' : 'win') : 'draw');
     $('resultText').textContent = $('status').textContent;
     $('result').hidden = false;
     $('resultAgain').focus();
+  }
+
+  /* ---------------- Chế độ học cờ ---------------- */
+
+  /** Bấm vào một nước đi: tùy chế độ mà chơi thật hoặc để bài học chấm. */
+  userMove(from, to, promo = 'q') {
+    return this.mode === 'learn' ? this.learner.handleMove(from, to, promo) : this.play(from, to, promo);
+  }
+
+  teamName(color) { return TEAMS[color].name; }
+
+  setLessonMarks(list) {
+    this.lessonMarks = list;
+    this.refreshMarkers();
+  }
+
+  /** Nạp một thế cờ bất kỳ (bài học). */
+  loadPosition(fen) {
+    this.cancelAI();
+    this.chess.load(fen);
+    this.closePromotion();
+    this.deselect(false);
+    this.hint = null;
+    this.buildPieces();
+    this.refreshAll();
+  }
+
+  /** Hiện các ô đi được của quân tại `sq` (để minh họa, không cần bấm). */
+  demoSelect(sq) {
+    this.selected = sq;
+    this.targets = this.chess.legalMoves(sq);
+    this.selectedObj = this.pieceAt[sq];
+    this.refreshMarkers();
+  }
+
+  /** Đặt thêm một quân lên bàn với hiệu ứng "nảy" (bài xếp quân). */
+  async spawnPiece(type, color, sq) {
+    const p = this.createPiece(type, color, sq);
+    p.scale.setScalar(0.01);
+    this.audio.play('move');
+    await tween(320, (e) => p.scale.setScalar(Math.max(0.01, e)), easeOutBack);
+    p.scale.setScalar(1);
+  }
+
+  startLearn(lessonId) {
+    this.cancelAI();
+    this.mode = 'learn';
+    this.humanColor = WHITE;
+    this.gameOver = false;
+    this.closeMenu();
+    $('lessons').hidden = true;
+    $('result').hidden = true;
+    this.closePromotion();
+    $('gameUI').hidden = true;
+    $('lessonPanel').hidden = false;
+    document.querySelector('.turn').hidden = true;
+    document.body.classList.add('learn');
+    $('modeBadge').textContent = 'Học cờ';
+    this.learner.startLesson(lessonId);
+  }
+
+  leaveLearn() {
+    if (this.mode !== 'learn') return;
+    this.learner.stop();
+    $('lessons').hidden = true;
+    $('gameUI').hidden = false;
+    $('lessonPanel').hidden = true;
+    document.querySelector('.turn').hidden = false;
+    document.body.classList.remove('learn');
+    this.lessonMarks = [];
+    this.hint = null;
+  }
+
+  /** Ẩn menu nhưng vẫn khóa bàn cờ (dùng khi mở danh sách bài). */
+  closeMenuView() { $('menu').hidden = true; }
+
+  /* ---------------- Chế độ chơi: 2 người / với máy ---------------- */
+
+  /** Người chơi có được thao tác trên bàn cờ lúc này không. */
+  canHumanAct() {
+    if (this.busy || this.gameOver || this.promoPending || this.aiThinking || this.menuOpen) return false;
+    if (this.mode === 'learn') return this.learner.boardActive();
+    return this.mode !== 'ai' || this.chess.turn === this.humanColor;
+  }
+
+  /** Góc quay camera "mặc định" theo chế độ: nhìn từ phía quân của bạn. */
+  homeTheta() {
+    if (this.mode === 'ai') return this.humanColor === BLACK ? Math.PI : 0;
+    return this.prefs.autoTurn ? this.turnTheta() : 0;
+  }
+
+  updateModeBadge() {
+    const lv = AI_LEVELS.find((l) => l.id === this.prefs.aiLevel);
+    $('modeBadge').textContent = this.mode === 'ai' ? `Chơi với máy · ${lv ? lv.name : ''}` : 'Chơi 2 người';
+  }
+
+  startGame({ mode, level, side }) {
+    this.leaveLearn();
+    this.cancelAI();
+    this.mode = mode;
+    if (mode === 'ai') {
+      this.prefs.aiLevel = level;
+      this.prefs.aiSide = side;
+      this.humanColor = side === 'random' ? (Math.random() < 0.5 ? WHITE : BLACK) : side;
+    } else this.humanColor = WHITE;
+    this.savePrefs();
+    this.chess.reset();
+    this.closePromotion();
+    $('result').hidden = true;
+    this.deselect(false);
+    this.hint = null;
+    this.buildPieces();
+    this.closeMenu();
+    this.updateModeBadge();
+    this.refreshAll();
+    this.animateCamera({ theta: this.homeTheta() }, 900);
+  }
+
+  /* ---------- Bộ óc của máy (chạy trong Worker, dự phòng chạy ở luồng chính) ---------- */
+
+  initAI() {
+    this.aiPending = new Map();
+    this.aiReqId = 0;
+    this.worker = null;
+    try {
+      const w = new Worker(new URL('./aiWorker.js?v=4', import.meta.url), { type: 'module' });
+      w.onmessage = (e) => {
+        const { id, ...res } = e.data;
+        const p = this.aiPending.get(id);
+        if (p) { this.aiPending.delete(id); p.resolve(res); }
+      };
+      w.onerror = (e) => {
+        console.warn('Worker của máy gặp lỗi, chuyển sang chạy ở luồng chính.', e.message || e);
+        this.dropWorker();
+      };
+      this.worker = w;
+    } catch (err) {
+      console.warn('Không tạo được Worker, máy sẽ chạy ở luồng chính.', err);
+    }
+  }
+
+  dropWorker() {
+    if (this.worker) { this.worker.terminate(); this.worker = null; }
+    for (const [id, p] of this.aiPending) {
+      this.aiPending.delete(id);
+      this.runAIInline(p.job).then(p.resolve);
+    }
+  }
+
+  runAIInline(job) {
+    return import('./aiEngine.js?v=4').then((m) => m.chooseMove(job) || { none: true }).catch(() => ({ error: true }));
+  }
+
+  askAI(job) {
+    const id = ++this.aiReqId;
+    return new Promise((resolve) => {
+      if (this.worker) {
+        this.aiPending.set(id, { resolve, job });
+        this.worker.postMessage({ id, ...job });
+      } else setTimeout(() => this.runAIInline(job).then(resolve), 30);
+    });
+  }
+
+  cancelAI() {
+    this.aiToken++;
+    this.aiThinking = false;
+  }
+
+  maybeAIMove() {
+    if (this.mode !== 'ai' || this.gameOver || this.busy || this.aiThinking || this.menuOpen) return;
+    if (this.chess.turn === this.humanColor) return;
+    this.requestAIMove();
+  }
+
+  async requestAIMove() {
+    const token = ++this.aiToken;
+    this.aiThinking = true;
+    this.renderTurn();
+    this.syncButtons();
+    const t0 = performance.now();
+    let res = await this.askAI({ fen: this.chess.fen(), level: this.prefs.aiLevel, history: this.chess.positionKeys() });
+    const wait = Math.max(0, 550 - (performance.now() - t0)); // đi quá nhanh nhìn không tự nhiên
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    if (token !== this.aiToken) return; // đã hủy (hoàn tác / chơi lại / đổi chế độ)
+    this.aiThinking = false;
+    if (!res || res.from === undefined) {
+      // Phòng khi bộ óc gặp sự cố: đi một nước hợp lệ bất kỳ để ván cờ không bị kẹt
+      const all = this.chess.allLegalMoves();
+      if (!all.length) { this.refreshAll(); return; }
+      const m = all[Math.floor(Math.random() * all.length)];
+      res = { from: m.from, to: m.to, promotion: m.promotion || 'q' };
+    }
+    await this.play(res.from, res.to, res.promotion || 'q');
+  }
+
+  /** Nút "Gợi ý": nhờ máy (cấp mạnh nhất, nghĩ khoảng 1 giây) chỉ nước đi tốt. */
+  async showHint() {
+    if (!this.canHumanAct() || this.hintBusy) return;
+    this.hintBusy = true;
+    this.hint = null;
+    this.refreshMarkers();
+    $('hintBtn').textContent = 'Đang nghĩ…';
+    this.syncButtons();
+    const len = this.chess.history.length;
+    const res = await this.askAI({ fen: this.chess.fen(), level: 5, timeMs: 1200, history: this.chess.positionKeys() });
+    this.hintBusy = false;
+    $('hintBtn').textContent = 'Gợi ý';
+    if (len === this.chess.history.length && res && res.from !== undefined) {
+      this.hint = { from: res.from, to: res.to };
+      $('status').textContent = `Gợi ý: thử đi ${squareName(res.from)} → ${squareName(res.to)}.`;
+    }
+    this.refreshMarkers();
+    this.syncButtons();
+  }
+
+  /* ---------- Menu chọn chế độ ---------- */
+
+  openMenu() {
+    this.menuOpen = true;
+    $('menu').hidden = false;
+    $('menuMain').hidden = false;
+    $('menuAiCfg').hidden = true;
+    $('menuResume').hidden = this.mode === 'learn' ? false : this.chess.history.length === 0 || this.gameOver;
+    $('menuResume').textContent = this.mode === 'learn' ? 'Tiếp tục bài đang học' : 'Tiếp tục ván đang chơi';
+    ($('menuResume').hidden ? $('menuPvp') : $('menuResume')).focus();
+  }
+
+  closeMenu() {
+    this.menuOpen = false;
+    $('menu').hidden = true;
+  }
+
+  buildMenuChoices() {
+    const sides = [
+      [WHITE, `Phe đi trước (${TEAMS[WHITE].name})`],
+      [BLACK, `Phe đi sau (${TEAMS[BLACK].name})`],
+      ['random', 'Ngẫu nhiên'],
+    ];
+    const mark = (box, current) => { for (const b of box.children) b.setAttribute('aria-checked', String(b.dataset.id === String(current))); };
+    const sbox = $('aiSides');
+    sbox.innerHTML = '';
+    for (const [id, label] of sides) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'seg-btn';
+      b.dataset.id = id;
+      b.setAttribute('role', 'radio');
+      b.textContent = label;
+      b.addEventListener('click', () => { this.menuSel.side = id; mark(sbox, id); });
+      sbox.appendChild(b);
+    }
+    mark(sbox, this.menuSel.side);
+    const lbox = $('aiLevels');
+    lbox.innerHTML = '';
+    for (const lv of AI_LEVELS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'level';
+      b.dataset.id = lv.id;
+      b.setAttribute('role', 'radio');
+      b.innerHTML = `<span class="lv-no">${lv.id}</span><span class="lv-text"><b>${lv.name}</b><small>${lv.desc}</small></span>`;
+      b.addEventListener('click', () => { this.menuSel.level = lv.id; mark(lbox, lv.id); });
+      lbox.appendChild(b);
+    }
+    mark(lbox, this.menuSel.level);
+  }
+
+  initMenu() {
+    // Lần bấm đầu tiên của người dùng: mở khóa âm thanh (trình duyệt yêu cầu)
+    const unlock = () => this.audio.unlock();
+    document.addEventListener('pointerdown', unlock, { once: true });
+    document.addEventListener('keydown', unlock, { once: true });
+    // Tiếng "tách" nhẹ khi bấm các nút
+    document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('button')) this.audio.play('ui'); });
+
+    $('menuPvp').addEventListener('click', () => this.startGame({ mode: 'pvp' }));
+    $('menuAi').addEventListener('click', () => {
+      this.menuSel = { level: this.prefs.aiLevel, side: this.prefs.aiSide };
+      this.buildMenuChoices();
+      $('menuMain').hidden = true;
+      $('menuAiCfg').hidden = false;
+      $('aiStart').focus();
+    });
+    $('aiBack').addEventListener('click', () => { $('menuAiCfg').hidden = true; $('menuMain').hidden = false; });
+    $('aiStart').addEventListener('click', () => this.startGame({ mode: 'ai', level: this.menuSel.level, side: this.menuSel.side }));
+    $('menuResume').addEventListener('click', () => { this.closeMenu(); this.maybeAIMove(); });
+    $('menuSettings').addEventListener('click', () => this.openSettings());
+    $('menuLearn').addEventListener('click', () => this.learner.openList());
+  }
+
+  /* ---------- Cài đặt (âm thanh, gợi ý) ---------- */
+
+  openSettings() {
+    $('settings').hidden = false;
+    $('settingsClose').focus();
+  }
+
+  initSettings() {
+    const p = this.prefs;
+    const pct = (v) => `${Math.round(v * 100)}%`;
+    const on = (id, fn) => $(id).addEventListener('change', fn);
+    const syncLabels = () => {
+      $('setMusicVolVal').textContent = pct(p.musicVol);
+      $('setSfxVolVal').textContent = pct(p.sfxVol);
+    };
+    $('setMusicOn').checked = p.musicOn;
+    $('setMusicVol').value = p.musicVol;
+    $('setSfxOn').checked = p.sfxOn;
+    $('setSfxVol').value = p.sfxVol;
+    $('setHints').checked = p.showHints;
+    syncLabels();
+
+    on('setMusicOn', () => { p.musicOn = $('setMusicOn').checked; this.audio.unlock(); this.audio.apply(); this.savePrefs(); });
+    on('setSfxOn', () => { p.sfxOn = $('setSfxOn').checked; this.audio.apply(); this.savePrefs(); });
+    on('setHints', () => { p.showHints = $('setHints').checked; this.refreshMarkers(); this.savePrefs(); });
+    $('setMusicVol').addEventListener('input', () => { p.musicVol = Number($('setMusicVol').value); syncLabels(); this.audio.apply(); });
+    $('setMusicVol').addEventListener('change', () => this.savePrefs());
+    $('setSfxVol').addEventListener('input', () => { p.sfxVol = Number($('setSfxVol').value); syncLabels(); this.audio.apply(); });
+    $('setSfxVol').addEventListener('change', () => { this.savePrefs(); this.audio.unlock(); this.audio.play('capture'); });
+
+    $('settingsBtn').addEventListener('click', () => this.openSettings());
+    $('settingsClose').addEventListener('click', () => { $('settings').hidden = true; });
   }
 
   /* ---------------- Khởi động ---------------- */
@@ -1253,6 +1657,8 @@ class Game3D {
     const loading = $('loading');
     loading.classList.add('done');
     setTimeout(() => { loading.hidden = true; }, 450);
+    this.updateModeBadge();
+    this.openMenu();
 
     if (missing.length) {
       $('noticeText').textContent =
